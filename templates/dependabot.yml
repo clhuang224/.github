@@ -1,0 +1,36 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '09:00'
+      timezone: Asia/Taipei
+    cooldown:
+      default-days: 3
+      semver-major-days: 14
+    groups:
+      testing:
+        patterns:
+          - 'vitest'
+          - '@vitest/*'
+          - '@testing-library/*'
+      linting:
+        patterns:
+          - 'eslint'
+          - 'eslint-*'
+          - '@eslint/*'
+          - 'typescript-eslint'
+          - '@typescript-eslint/*'
+          - 'prettier'
+          - 'prettier-*'
+          - '@prettier/*'
+          - 'oxlint*'
+          - 'oxfmt*'
+      others:
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
