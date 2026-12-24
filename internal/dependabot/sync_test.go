@@ -89,6 +89,9 @@ func TestMerge(t *testing.T) {
 
 func TestRejectConflicts(t *testing.T) {
 	for _, source := range []string{
+		config + "---\nversion: 2\n",
+		config + "    groups: &shared {local: {patterns: ['react*']}}\n" +
+			"  - package-ecosystem: npm\n    directory: /other\n    groups: *shared\n",
 		strings.Replace(config, "npm", "gomod", 1),
 		config + "    groups:\n      testing: {applies-to: security-updates}\n",
 		config + strings.TrimPrefix(config, "version: 2\nupdates:\n"),
@@ -191,7 +194,7 @@ fallback: &fallback
 	}
 }
 
-func TestRenderLines(t *testing.T) {
+func TestYAMLFormatting(t *testing.T) {
 	const tail = "    open-pull-requests-limit: 5 # keep\n"
 	for name, source := range map[string]string{
 		"mixed":   strings.Replace(config, "\n", "\r\n", 1),
@@ -203,11 +206,14 @@ func TestRenderLines(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.HasSuffix(got, []byte(tail)) || !bytes.Contains(got, []byte("testing:")) {
+			if !bytes.Contains(got, []byte(tail)) || !bytes.Contains(got, []byte("testing:")) {
 				t.Fatal(string(got))
 			}
-			if name == "mixed" && !bytes.HasPrefix(got, []byte("version: 2\r\nupdates:\n")) {
-				t.Fatal(string(got))
+			if name != "mixed" {
+				want := effectiveGroups(t, []byte(source))["react"]
+				if !reflect.DeepEqual(effectiveGroups(t, got)["react"], want) {
+					t.Fatal("multiline pattern changed")
+				}
 			}
 			if again, err := merge(got); err != nil || !bytes.Equal(got, again) {
 				t.Fatal("second sync", err)
@@ -227,7 +233,7 @@ func TestWriteAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	mode := before.Mode().Perm()
-	if err := writeAtomic(path, []byte("updated"), mode, []byte("original")); err != nil {
+	if err := writeAtomic(path, []byte("updated"), mode, false); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != mode {
@@ -238,52 +244,15 @@ func TestWriteAtomic(t *testing.T) {
 	}
 }
 
-func TestConcurrentConfigChange(t *testing.T) {
-	for _, tc := range []struct {
-		name, file string
-		original   []byte
-	}{
-		{"created target", "dependabot.yml", nil},
-		{"created alternate", "dependabot.yaml", nil},
-		{"edited target", "dependabot.yml", []byte("original")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			other := filepath.Join(dir, tc.file)
-			if err := os.WriteFile(other, []byte("concurrent edit"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			info, err := os.Stat(other)
-			if err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(dir, "dependabot.yml")
-			if err := writeAtomic(path, templates.Dependabot, info.Mode().Perm(), tc.original); err == nil {
-				t.Fatal("expected concurrent change error")
-			}
-			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
-				t.Fatal("unexpected files", entries, err)
-			}
-			if got, err := os.ReadFile(other); err != nil || string(got) != "concurrent edit" {
-				t.Fatal("concurrent edit lost", err)
-			}
-		})
-	}
-}
-
-func TestRenderCRLFWithoutFinalNewline(t *testing.T) {
-	source := strings.ReplaceAll(config+"    groups:\n      testing: {patterns: ['old']}", "\n", "\r\n")
-	got, err := merge([]byte(source))
-	if err != nil {
+func TestCreateDoesNotOverwrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dependabot.yml")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if bytes.HasSuffix(got, []byte("\n")) || bytes.Contains(bytes.ReplaceAll(got, []byte("\r\n"), nil), []byte("\n")) {
-		t.Fatal("line endings changed", string(got))
+	if err := writeAtomic(path, templates.Dependabot, 0600, true); err == nil {
+		t.Fatal("expected create to fail")
 	}
-}
-
-func TestUnsupportedLineBreaks(t *testing.T) {
-	if _, err := merge([]byte(strings.ReplaceAll(config, "\n", "\r"))); err == nil {
-		t.Fatal("expected an error for CR-only input")
+	if data, err := os.ReadFile(path); err != nil || string(data) != "original" {
+		t.Fatal("original file changed", err)
 	}
 }

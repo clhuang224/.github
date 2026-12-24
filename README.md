@@ -48,6 +48,8 @@ the surrounding settings, including other directories and ecosystems.
 Use a single YAML document. When groups change, the CLI writes the
 whole document and may normalize indentation, quoting and line endings.
 Exact formatting and general-purpose YAML editing are outside its scope.
+Avoid anchoring the root npm entry or its `groups` mapping. The CLI
+refuses to rewrite either anchor because other entries may reuse it.
 
 Local groups with other names stay ahead of the managed groups.
 The CLI replaces these managed groups in
@@ -66,8 +68,11 @@ A security update group with a managed name stops the sync for that file.
 
 ## Development
 
-The entry point is in [cmd/repo-sync](cmd/repo-sync). The merge logic
-and tests live in [internal/dependabot](internal/dependabot).
+Start with [main.go](cmd/repo-sync/main.go) to see how the CLI processes
+each repository. Follow `Sync` in [sync.go](internal/dependabot/sync.go)
+for file handling, then `merge` in [merge.go](internal/dependabot/merge.go)
+for the group rules. The [tests](internal/dependabot/sync_test.go) include
+examples of local groups and security conflicts.
 
 ```sh
 go test ./...
