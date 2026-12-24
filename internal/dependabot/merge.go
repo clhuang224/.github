@@ -24,9 +24,14 @@ func merge(source []byte) ([]byte, error) {
 	if shared == nil || shared.Kind != yaml.MappingNode {
 		return nil, errors.New("invalid template groups")
 	}
-	groups, err := localGroups(entry)
-	if err != nil {
-		return nil, err
+	groups := field(entry, "groups")
+	if groups == nil {
+		groups = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "groups"}
+		entry.Content = append(entry.Content, key, groups)
+	}
+	if groups.Kind != yaml.MappingNode {
+		return nil, errors.New("expected a groups mapping")
 	}
 	merged, err := mergeGroups(groups, shared)
 	if err != nil {
@@ -34,9 +39,6 @@ func merge(source []byte) ([]byte, error) {
 	}
 	if sameGroups(groups.Content, merged) {
 		return source, nil
-	}
-	if entry.Anchor != "" || groups.Anchor != "" {
-		return nil, errors.New("cannot safely edit an anchored npm entry or groups mapping")
 	}
 	groups.Content = merged
 	return encode(doc)
@@ -51,8 +53,23 @@ func readConfig(source []byte) (*yaml.Node, *yaml.Node, error) {
 	if err := decoder.Decode(new(yaml.Node)); err != io.EOF {
 		return nil, nil, errors.New("expected a single YAML document")
 	}
+	if err := validateYAML(&doc); err != nil {
+		return nil, nil, err
+	}
 	entry, err := rootNPM(&doc)
 	return &doc, entry, err
+}
+
+func validateYAML(node *yaml.Node) error {
+	if node.Anchor != "" || node.Kind == yaml.AliasNode || node.ShortTag() == "!!merge" {
+		return fmt.Errorf("line %d: YAML anchors, aliases and merge keys are unsupported", node.Line)
+	}
+	for _, child := range node.Content {
+		if err := validateYAML(child); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A YAML mapping stores its children as alternating keys and values.
@@ -78,8 +95,14 @@ func rootNPM(doc *yaml.Node) (*yaml.Node, error) {
 	}
 	var root *yaml.Node
 	for _, entry := range updates.Content {
-		ecosystem, dir := field(entry, "package-ecosystem"), field(entry, "directory")
-		if ecosystem == nil || ecosystem.Value != "npm" || dir == nil || dir.Value != "/" {
+		var update struct {
+			Ecosystem string `yaml:"package-ecosystem"`
+			Directory string `yaml:"directory"`
+		}
+		if err := entry.Decode(&update); err != nil {
+			return nil, err
+		}
+		if update.Ecosystem != "npm" || update.Directory != "/" {
 			continue
 		}
 		if root != nil {
@@ -93,65 +116,25 @@ func rootNPM(doc *yaml.Node) (*yaml.Node, error) {
 	return root, nil
 }
 
-func localGroups(entry *yaml.Node) (*yaml.Node, error) {
-	groups := field(entry, "groups")
-	if groups == nil {
-		// An explicit groups key shadows the entire inherited mapping.
-		// Copy its ordered contents without editing the anchor or its location.
-		var effective struct{ Groups yaml.Node }
-		if err := entry.Decode(&effective); err != nil {
-			return nil, err
-		}
-		inherited := &effective.Groups
-		if inherited.Kind == yaml.AliasNode {
-			inherited = inherited.Alias
-		}
-		if inherited.Kind != 0 && inherited.Kind != yaml.MappingNode {
-			return nil, errors.New("expected a groups mapping")
-		}
-		groups = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: inherited.Content}
-		entry.Content = append(entry.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "groups"}, groups)
-	}
-	if groups.Kind != yaml.MappingNode {
-		return nil, errors.New("expected a groups mapping")
-	}
-	return groups, nil
-}
-
 func mergeGroups(groups, shared *yaml.Node) ([]*yaml.Node, error) {
-	// Decode before editing so YAML merge keys and explicit overrides
-	// determine which security groups are actually in effect.
-	var rules map[string]struct {
-		AppliesTo string `yaml:"applies-to"`
-	}
-	if err := groups.Decode(&rules); err != nil {
-		return nil, err
-	}
-	for i := 0; i < len(shared.Content); i += 2 {
-		name := shared.Content[i].Value
-		if rules[name].AppliesTo == "security-updates" {
-			return nil, fmt.Errorf("security group conflicts with %q", name)
-		}
-	}
 	var merged []*yaml.Node
 	for i := 0; i < len(groups.Content); i += 2 {
-		key, value := groups.Content[i], groups.Content[i+1]
-		if field(shared, key.Value) != nil {
+		key, rule := groups.Content[i], groups.Content[i+1]
+		if field(shared, key.Value) == nil {
+			merged = append(merged, key, rule)
 			continue
 		}
-		if key.Value == "npm-minor-and-patch" && legacy(value) {
-			continue
+		var group struct {
+			AppliesTo string `yaml:"applies-to"`
 		}
-		merged = append(merged, key, value)
+		if err := rule.Decode(&group); err != nil {
+			return nil, err
+		}
+		if group.AppliesTo == "security-updates" {
+			return nil, fmt.Errorf("security group conflicts with %q", key.Value)
+		}
 	}
 	return append(merged, shared.Content...), nil
-}
-
-func legacy(node *yaml.Node) bool {
-	var rules map[string]any
-	return node.Decode(&rules) == nil && reflect.DeepEqual(rules, map[string]any{
-		"applies-to": "version-updates", "update-types": []any{"minor", "patch"},
-	})
 }
 
 func sameGroups(old, next []*yaml.Node) bool {
@@ -177,7 +160,7 @@ func encode(doc *yaml.Node) ([]byte, error) {
 	if err := enc.Close(); err != nil {
 		return nil, err
 	}
-	// Replacing a group can remove an anchor used elsewhere.
+	// Formatting may change, but the encoded settings must match the edited document.
 	result := buf.Bytes()
 	var expected, actual any
 	if err := doc.Decode(&expected); err != nil {

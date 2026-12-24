@@ -15,6 +15,8 @@ the file update. Explain unfamiliar Go idioms when discussing changes.
 - Keep check mode read-only. A second sync should leave the file unchanged.
 - Assess review findings against the documented single-writer workflow.
   Distinguish data loss from harmless formatting changes.
+- Reject unsupported input with a clear error. Keep one-time migrations
+  in the affected repository and follow the platform scope in the README.
 
 ## Validation
 

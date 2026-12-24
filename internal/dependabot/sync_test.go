@@ -66,8 +66,21 @@ func TestMerge(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := string(result)
-			if !strings.Contains(text, "interval: daily # keep") || !strings.HasSuffix(text, other) || strings.Contains(text, "npm-minor-and-patch") {
+			if !strings.Contains(text, "interval: daily # keep") || !strings.HasSuffix(text, other) {
 				t.Fatal(text)
+			}
+			actual := effectiveGroups(t, result)
+			for key, rule := range effectiveGroups(t, templates.Dependabot) {
+				if !reflect.DeepEqual(actual[key], rule) {
+					t.Fatalf("unexpected %s group: %v", key, actual[key])
+				}
+			}
+			if name == "legacy" {
+				const key = "npm-minor-and-patch"
+				want := effectiveGroups(t, []byte(config+groups))[key]
+				if !reflect.DeepEqual(actual[key], want) || strings.Index(text, key) >= strings.Index(text, "testing:") {
+					t.Fatal("local group changed or lost priority")
+				}
 			}
 			previous := -1
 			for _, key := range []string{"react:", "testing:", "linting:", "others:"} {
@@ -90,8 +103,6 @@ func TestMerge(t *testing.T) {
 func TestRejectConflicts(t *testing.T) {
 	for _, source := range []string{
 		config + "---\nversion: 2\n",
-		config + "    groups: &shared {local: {patterns: ['react*']}}\n" +
-			"  - package-ecosystem: npm\n    directory: /other\n    groups: *shared\n",
 		strings.Replace(config, "npm", "gomod", 1),
 		config + "    groups:\n      testing: {applies-to: security-updates}\n",
 		config + strings.TrimPrefix(config, "version: 2\nupdates:\n"),
@@ -102,13 +113,11 @@ func TestRejectConflicts(t *testing.T) {
 	}
 }
 
-func TestSecurityAliases(t *testing.T) {
-	const defaults = "defaults: &defaults {testing: {applies-to: security-updates}}\n"
+func TestUnsupportedYAML(t *testing.T) {
 	for name, source := range map[string]string{
-		"scalar": config + "    groups:\n      local: {applies-to: &sec security-updates}\n      testing: {applies-to: *sec}\n",
-		"group":  config + "    groups:\n      local: &sec {applies-to: security-updates}\n      testing: *sec\n",
-		"merge":  defaults + config + "    groups: {<<: *defaults}\n",
-		"entry":  "defaults: &defaults {groups: {testing: {applies-to: security-updates}}}\n" + config + "    <<: *defaults\n",
+		"anchor": config + "    groups: &local {}\n",
+		"alias":  config + "    groups:\n      local: &rule {patterns: ['*']}\n      testing: *rule\n",
+		"merge":  config + "    groups:\n      <<: {local: {patterns: ['*']}}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -120,29 +129,16 @@ func TestSecurityAliases(t *testing.T) {
 			if err := os.WriteFile(path, []byte(source), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if changed, err := Sync(repo, false); changed || err == nil || !strings.Contains(err.Error(), `security group conflicts with "testing"`) {
-				t.Fatalf("changed=%v err=%v", changed, err)
+			for _, check := range []bool{true, false} {
+				changed, err := Sync(repo, check)
+				if changed || err == nil || !strings.Contains(err.Error(), "unsupported") {
+					t.Fatalf("check=%v changed=%v err=%v", check, changed, err)
+				}
 			}
 			if got, err := os.ReadFile(path); err != nil || string(got) != source {
 				t.Fatal("original file changed", err)
 			}
 		})
-	}
-}
-
-func TestMergeGroupOverride(t *testing.T) {
-	const defaults = "defaults: &defaults {testing: {applies-to: security-updates}}\n"
-	source := defaults + config + "    groups:\n      <<: *defaults\n      testing: {applies-to: version-updates}\n"
-	got, err := merge([]byte(source))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(got, []byte("*defaults")) || !bytes.Contains(got, []byte("linting:")) {
-		t.Fatal(string(got))
-	}
-	want := effectiveGroups(t, templates.Dependabot)["testing"]
-	if actual := effectiveGroups(t, got)["testing"]; want == nil || !reflect.DeepEqual(actual, want) {
-		t.Fatalf("testing = %#v, want %#v", actual, want)
 	}
 }
 
@@ -161,37 +157,6 @@ func effectiveGroups(t *testing.T, source []byte) map[string]any {
 		t.Fatal(err)
 	}
 	return update.Groups
-}
-
-func TestInheritedGroups(t *testing.T) {
-	const defaults = `defaults: &defaults
-  groups:
-    react: {patterns: ['react*']}
-    angular: {patterns: ['@angular/*']}
-fallback: &fallback
-  groups:
-    testing: {applies-to: security-updates}
-`
-	source := []byte(defaults + config + "    <<: [*defaults, *fallback]\n")
-	got, err := merge(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := effectiveGroups(t, source)
-	for name, rule := range effectiveGroups(t, templates.Dependabot) {
-		want[name] = rule
-	}
-	if !reflect.DeepEqual(effectiveGroups(t, got), want) || !bytes.HasPrefix(got, []byte(defaults)) {
-		t.Fatal(string(got))
-	}
-	entry := string(got[len(defaults):])
-	react, angular := strings.Index(entry, "react:"), strings.Index(entry, "angular:")
-	if react < 0 || angular <= react || strings.Index(entry, "testing:") <= angular {
-		t.Fatal(entry)
-	}
-	if again, err := merge(got); err != nil || !bytes.Equal(got, again) {
-		t.Fatal("second sync", err)
-	}
 }
 
 func TestYAMLFormatting(t *testing.T) {

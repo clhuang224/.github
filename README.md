@@ -14,6 +14,9 @@ Run one writer at a time. Save any pending edits before syncing and avoid
 editing the same configuration during a run. The CLI stages each update
 in a temporary file, but it does not coordinate concurrent edits.
 
+The CLI targets macOS and Linux on local filesystems that support hard
+links for first-time creation and atomic rename for updates.
+
 ## Usage
 
 Run from this directory with Go 1.23 or later. Pass one or more existing
@@ -26,6 +29,7 @@ git -C ../bus diff -- .github/dependabot.yml
 ```
 
 Check mode reports which repositories need changes without writing files.
+It does not test write permissions or filesystem capabilities.
 The compiled CLI exits with 0 on success, 1 for pending changes in check
 mode and 2 for errors. It continues to process other paths after an error.
 Use the compiled binary when a script needs to distinguish exit codes.
@@ -45,11 +49,11 @@ the weekly schedule and cooldowns before committing.
 For existing `.yml` or `.yaml` files, the CLI requires exactly one npm
 entry with `directory: /`. It updates that entry's groups and preserves
 the surrounding settings, including other directories and ecosystems.
-Use a single YAML document. When groups change, the CLI writes the
-whole document and may normalize indentation, quoting and line endings.
-Exact formatting and general-purpose YAML editing are outside its scope.
-Avoid anchoring the root npm entry or its `groups` mapping. The CLI
-refuses to rewrite either anchor because other entries may reuse it.
+
+Use a single YAML document with explicit settings. Both check mode and
+sync reject YAML anchors, aliases and merge keys (`<<`) anywhere in the
+file. Expand them before syncing. When groups change, the CLI rewrites
+the document and may normalize indentation, quoting and line endings.
 
 Local groups with other names stay ahead of the managed groups.
 The CLI replaces these managed groups in
@@ -61,10 +65,11 @@ template order, including any local changes within their definitions.
 | linting | ESLint, Prettier, Oxlint, Oxfmt and related packages | All |
 | others | Remaining packages | Minor and patch |
 
-A local catch-all group can shadow shared rules. The CLI removes the old
-`npm-minor-and-patch` group only if it contains exactly
-`applies-to: version-updates` and `update-types: [minor, patch]`.
 A security update group with a managed name stops the sync for that file.
+
+Local catch-all groups can take precedence over the shared rules. If you
+are migrating from `npm-minor-and-patch`, review that group and remove it
+manually before syncing if you want the shared groups to take over.
 
 ## Development
 
