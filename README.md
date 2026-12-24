@@ -1,7 +1,18 @@
 # Shared GitHub configuration
 
-This repository contains a [Dependabot template](templates/dependabot.yml)
-and a Go CLI that syncs npm version update groups across local repositories.
+This repository holds a [pull request template](.github/pull_request_template.md)
+and a [Dependabot template](templates/dependabot.yml) for personal projects.
+The CLI is also a small project for learning Go.
+
+## Scope
+
+`repo-sync` syncs npm version update groups in local checkouts. It only
+touches the repositories passed on the command line. Review the diff and
+commit changes yourself. The CLI does not contact GitHub or open PRs.
+
+Run one writer at a time. Save any pending edits before syncing and avoid
+editing the same configuration during a run. The CLI stages each update
+in a temporary file, but it does not coordinate concurrent edits.
 
 ## Usage
 
@@ -34,9 +45,12 @@ the weekly schedule and cooldowns before committing.
 For existing `.yml` or `.yaml` files, the CLI requires exactly one npm
 entry with `directory: /`. It updates that entry's groups and preserves
 the surrounding settings, including other directories and ecosystems.
-Use block-style YAML. The groups block may be reformatted.
+Use a single YAML document. When groups change, the CLI writes the
+whole document and may normalize indentation, quoting and line endings.
+Exact formatting and general-purpose YAML editing are outside its scope.
 
-Local groups take precedence. The CLI replaces these managed groups in
+Local groups with other names stay ahead of the managed groups.
+The CLI replaces these managed groups in
 template order, including any local changes within their definitions.
 
 | Group | Packages | Version updates |
