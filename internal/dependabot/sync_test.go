@@ -96,3 +96,99 @@ func TestRejectConflicts(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityAliases(t *testing.T) {
+	for name, groups := range map[string]string{
+		"scalar": "      local: {applies-to: &sec security-updates}\n      testing: {applies-to: *sec}\n",
+		"group":  "      local: &sec {applies-to: security-updates}\n      testing: *sec\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := t.TempDir()
+			dir := filepath.Join(repo, ".github")
+			if err := os.Mkdir(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "dependabot.yml")
+			source := config + "    groups:\n" + groups
+			if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := Sync(repo, false); changed || err == nil || !strings.Contains(err.Error(), `security group conflicts with "testing"`) {
+				t.Fatalf("changed=%v err=%v", changed, err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != source {
+				t.Fatal("original file changed", err)
+			}
+		})
+	}
+}
+
+func TestRenderLines(t *testing.T) {
+	const tail = "    open-pull-requests-limit: 5 # keep\n"
+	for name, source := range map[string]string{
+		"mixed":   strings.Replace(config, "\n", "\r\n", 1),
+		"folded":  config + "    groups:\n      react:\n        patterns:\n          - >-\n            react*\n",
+		"literal": config + "    groups:\n      react:\n        patterns:\n          - |-\n            react*\n            more\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := merge([]byte(source + tail))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.HasSuffix(got, []byte(tail)) || !bytes.Contains(got, []byte("testing:")) {
+				t.Fatal(string(got))
+			}
+			if name == "mixed" && !bytes.HasPrefix(got, []byte("version: 2\r\nupdates:\n")) {
+				t.Fatal(string(got))
+			}
+			if again, err := merge(got); err != nil || !bytes.Equal(got, again) {
+				t.Fatal("second sync", err)
+			}
+		})
+	}
+}
+
+func TestWriteAtomic(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "config")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "dependabot.yml")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(path, []byte("updated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("unexpected file permissions", info, err)
+	}
+	// Renaming a file over a directory must fail and clean up the temporary file.
+	if err := writeAtomic(dir, []byte("invalid"), 0600); err == nil {
+		t.Fatal("expected rename error")
+	}
+	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 1 {
+		t.Fatal("unexpected temporary file", entries, err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "updated" {
+		t.Fatal("unexpected file contents", string(data), err)
+	}
+}
+
+func TestRenderCRLFWithoutFinalNewline(t *testing.T) {
+	source := strings.ReplaceAll(config+"    groups:\n      testing: {patterns: ['old']}", "\n", "\r\n")
+	got, err := merge([]byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.HasSuffix(got, []byte("\n")) || bytes.Contains(bytes.ReplaceAll(got, []byte("\r\n"), nil), []byte("\n")) {
+		t.Fatal("line endings changed", string(got))
+	}
+}
+
+func TestUnsupportedLineBreaks(t *testing.T) {
+	if _, err := merge([]byte(strings.ReplaceAll(config, "\n", "\r"))); err == nil {
+		t.Fatal("expected an error for CR-only input")
+	}
+}

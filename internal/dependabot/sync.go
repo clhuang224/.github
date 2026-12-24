@@ -26,6 +26,7 @@ func Sync(repo string, check bool) (bool, error) {
 		return false, errors.New("expected .github to be a directory")
 	}
 	var path string
+	mode := os.FileMode(0644)
 	for _, name := range []string{"dependabot.yml", "dependabot.yaml"} {
 		candidate := filepath.Join(dir, name)
 		info, err := os.Lstat(candidate)
@@ -42,6 +43,7 @@ func Sync(repo string, check bool) (bool, error) {
 			return false, errors.New("found both dependabot.yml and dependabot.yaml")
 		}
 		path = candidate
+		mode = info.Mode().Perm()
 	}
 	result := templates.Dependabot
 	if path != "" {
@@ -65,7 +67,30 @@ func Sync(repo string, check bool) (bool, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, result, 0644)
+	if err := writeAtomic(path, result, mode); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func writeAtomic(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".dependabot-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func field(node *yaml.Node, name string) *yaml.Node {
@@ -137,7 +162,13 @@ func merge(source []byte) ([]byte, error) {
 	for i := 0; i < len(groups.Content); i += 2 {
 		key, value := groups.Content[i], groups.Content[i+1]
 		if field(shared, key.Value) != nil {
-			if applies := field(value, "applies-to"); applies != nil && applies.Value == "security-updates" {
+			var rule struct {
+				AppliesTo string `yaml:"applies-to"`
+			}
+			if err := value.Decode(&rule); err != nil {
+				return nil, err
+			}
+			if rule.AppliesTo == "security-updates" {
 				return nil, fmt.Errorf("security group conflicts with %q", key.Value)
 			}
 			continue
@@ -151,9 +182,7 @@ func merge(source []byte) ([]byte, error) {
 	if sameGroups(groups.Content, merged) {
 		return source, nil
 	}
-	end := lastLine(groups)
-	groups.Content = merged
-	return render(source, &doc, entry, groups, end)
+	return render(source, &doc, entry, groups, merged)
 }
 
 func legacy(node *yaml.Node) bool {
@@ -176,33 +205,56 @@ func sameGroups(old, next []*yaml.Node) bool {
 	return true
 }
 
-func lastLine(node *yaml.Node) int {
+func lastLine(node *yaml.Node, lines []string, indent int) int {
 	for len(node.Content) > 0 {
 		node = node.Content[len(node.Content)-1]
 	}
-	return node.Line
+	end := node.Line
+	// A block scalar's line points to its header, even when folding
+	// has removed line breaks from the decoded value.
+	if node.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+		for end < len(lines) {
+			line := lines[end]
+			if strings.TrimSpace(line) != "" && len(line)-len(strings.TrimLeft(line, " ")) <= indent {
+				break
+			}
+			end++
+		}
+	}
+	return end
 }
 
-func render(source []byte, doc, entry, groups *yaml.Node, end int) ([]byte, error) {
-	newline := "\n"
-	if bytes.Contains(source, []byte("\r\n")) {
-		newline = "\r\n"
+func render(source []byte, doc, entry, groups *yaml.Node, merged []*yaml.Node) ([]byte, error) {
+	// Keep the original terminators outside the edited block.
+	lines := strings.SplitAfter(string(source), "\n")
+	for _, line := range lines {
+		if strings.ContainsAny(strings.TrimSuffix(line, "\r\n"), "\r\u0085\u2028\u2029") {
+			return nil, errors.New("unsupported YAML line break")
+		}
 	}
-	lines := strings.Split(string(source), newline)
 	indent := strings.Repeat(" ", entry.Content[0].Column-1)
 	start := entry.Content[2].Line - 1
-	if groups.Line == 0 {
-		end = start
-	} else {
+	end := start
+	if groups.Line != 0 {
 		for i := 0; i < len(entry.Content); i += 2 {
 			if entry.Content[i+1] == groups {
 				start = entry.Content[i].Line - 1
+				break
 			}
 		}
+		end = lastLine(groups, lines, len(indent))
+	}
+	if start < 0 || start >= len(lines) || end < start || end > len(lines) {
+		return nil, errors.New("unsupported YAML layout")
+	}
+	newline := "\n"
+	if strings.HasSuffix(lines[start], "\r\n") {
+		newline = "\r\n"
 	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
+	groups.Content = merged
 	groups.Style = 0
 	if err := enc.Encode(groups); err != nil {
 		return nil, err
@@ -211,9 +263,13 @@ func render(source []byte, doc, entry, groups *yaml.Node, end int) ([]byte, erro
 	for _, line := range strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n") {
 		block = append(block, indent+"  "+line)
 	}
-	output := append(lines[:start:start], block...)
+	replacement := strings.Join(block, newline)
+	if end < len(lines) || bytes.HasSuffix(source, []byte("\n")) {
+		replacement += newline
+	}
+	output := append(lines[:start:start], replacement)
 	output = append(output, lines[end:]...)
-	result := []byte(strings.Join(output, newline))
+	result := []byte(strings.Join(output, ""))
 	var expected, actual any
 	if err := doc.Decode(&expected); err != nil {
 		return nil, err
