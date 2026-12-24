@@ -98,9 +98,11 @@ func TestRejectConflicts(t *testing.T) {
 }
 
 func TestSecurityAliases(t *testing.T) {
-	for name, groups := range map[string]string{
-		"scalar": "      local: {applies-to: &sec security-updates}\n      testing: {applies-to: *sec}\n",
-		"group":  "      local: &sec {applies-to: security-updates}\n      testing: *sec\n",
+	const defaults = "defaults: &defaults {testing: {applies-to: security-updates}}\n"
+	for name, source := range map[string]string{
+		"scalar": config + "    groups:\n      local: {applies-to: &sec security-updates}\n      testing: {applies-to: *sec}\n",
+		"group":  config + "    groups:\n      local: &sec {applies-to: security-updates}\n      testing: *sec\n",
+		"merge":  defaults + config + "    groups: {<<: *defaults}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -109,7 +111,6 @@ func TestSecurityAliases(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := filepath.Join(dir, "dependabot.yml")
-			source := config + "    groups:\n" + groups
 			if err := os.WriteFile(path, []byte(source), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -120,6 +121,18 @@ func TestSecurityAliases(t *testing.T) {
 				t.Fatal("original file changed", err)
 			}
 		})
+	}
+}
+
+func TestMergeGroupOverride(t *testing.T) {
+	const defaults = "defaults: &defaults {testing: {applies-to: security-updates}}\n"
+	source := defaults + config + "    groups:\n      <<: *defaults\n      testing: {applies-to: version-updates}\n"
+	got, err := merge([]byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(got, []byte("*defaults")) || !bytes.Contains(got, []byte("linting:")) {
+		t.Fatal(string(got))
 	}
 }
 

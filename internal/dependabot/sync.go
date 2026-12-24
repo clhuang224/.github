@@ -158,19 +158,24 @@ func merge(source []byte) ([]byte, error) {
 	if groups.Kind != yaml.MappingNode {
 		return nil, errors.New("expected a groups mapping")
 	}
+	// Decode before editing so YAML merge keys and explicit overrides
+	// determine which security groups are actually in effect.
+	var rules map[string]struct {
+		AppliesTo string `yaml:"applies-to"`
+	}
+	if err := groups.Decode(&rules); err != nil {
+		return nil, err
+	}
+	for i := 0; i < len(shared.Content); i += 2 {
+		name := shared.Content[i].Value
+		if rules[name].AppliesTo == "security-updates" {
+			return nil, fmt.Errorf("security group conflicts with %q", name)
+		}
+	}
 	var merged []*yaml.Node
 	for i := 0; i < len(groups.Content); i += 2 {
 		key, value := groups.Content[i], groups.Content[i+1]
 		if field(shared, key.Value) != nil {
-			var rule struct {
-				AppliesTo string `yaml:"applies-to"`
-			}
-			if err := value.Decode(&rule); err != nil {
-				return nil, err
-			}
-			if rule.AppliesTo == "security-updates" {
-				return nil, fmt.Errorf("security group conflicts with %q", key.Value)
-			}
 			continue
 		}
 		if key.Value == "npm-minor-and-patch" && legacy(value) {
