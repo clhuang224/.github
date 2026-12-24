@@ -22,32 +22,14 @@ func Sync(repo string, check bool) (bool, error) {
 		return false, errors.New("expected a directory")
 	}
 	dir := filepath.Join(repo, ".github")
-	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
-		return false, errors.New("expected .github to be a directory")
-	}
-	var path string
-	mode := os.FileMode(0644)
-	for _, name := range []string{"dependabot.yml", "dependabot.yaml"} {
-		candidate := filepath.Join(dir, name)
-		info, err := os.Lstat(candidate)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if !info.Mode().IsRegular() {
-			return false, fmt.Errorf("expected a regular file: %s", candidate)
-		}
-		if path != "" {
-			return false, errors.New("found both dependabot.yml and dependabot.yaml")
-		}
-		path = candidate
-		mode = info.Mode().Perm()
+	path, mode, err := configPath(dir)
+	if err != nil {
+		return false, err
 	}
 	result := templates.Dependabot
+	var source []byte
 	if path != "" {
-		source, err := os.ReadFile(path)
+		source, err = os.ReadFile(path)
 		if err != nil {
 			return false, err
 		}
@@ -67,13 +49,42 @@ func Sync(repo string, check bool) (bool, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return false, err
 	}
-	if err := writeAtomic(path, result, mode); err != nil {
+	if err := writeAtomic(path, result, mode, source); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func writeAtomic(path string, data []byte, mode os.FileMode) error {
+func configPath(dir string) (string, os.FileMode, error) {
+	if info, err := os.Lstat(dir); err != nil && !os.IsNotExist(err) {
+		return "", 0, err
+	} else if err == nil && !info.IsDir() {
+		return "", 0, errors.New("expected .github to be a directory")
+	}
+	var path string
+	mode := os.FileMode(0644)
+	for _, name := range []string{"dependabot.yml", "dependabot.yaml"} {
+		candidate := filepath.Join(dir, name)
+		info, err := os.Lstat(candidate)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", 0, err
+		}
+		if !info.Mode().IsRegular() {
+			return "", 0, fmt.Errorf("expected a regular file: %s", candidate)
+		}
+		if path != "" {
+			return "", 0, errors.New("found both dependabot.yml and dependabot.yaml")
+		}
+		path = candidate
+		mode = info.Mode().Perm()
+	}
+	return path, mode, nil
+}
+
+func writeAtomic(path string, data []byte, mode os.FileMode, original []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".dependabot-*")
 	if err != nil {
 		return err
@@ -89,6 +100,41 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	// Recheck both extensions after staging the file.
+	dir := filepath.Dir(path)
+	found, perm, err := configPath(dir)
+	if err != nil {
+		return err
+	}
+	if original == nil {
+		if found != "" {
+			return fmt.Errorf("configuration appeared during sync: %s", found)
+		}
+		// Link publishes without overwriting a concurrent creation.
+		if err := os.Link(tmp.Name(), path); err != nil {
+			return err
+		}
+		// The two names cannot be reserved atomically. Report a conflict
+		// without deleting either file if the other name appeared.
+		found, _, err = configPath(dir)
+		if err != nil {
+			return err
+		}
+		if found != path {
+			return fmt.Errorf("configuration changed during sync: %s", path)
+		}
+		return nil
+	}
+	if found != path || perm != mode {
+		return fmt.Errorf("configuration changed during sync: %s", path)
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current, original) {
+		return fmt.Errorf("configuration changed during sync: %s", path)
 	}
 	return os.Rename(tmp.Name(), path)
 }

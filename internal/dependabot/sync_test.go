@@ -217,11 +217,7 @@ func TestRenderLines(t *testing.T) {
 }
 
 func TestWriteAtomic(t *testing.T) {
-	parent := t.TempDir()
-	dir := filepath.Join(parent, "config")
-	if err := os.Mkdir(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
 	path := filepath.Join(dir, "dependabot.yml")
 	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
 		t.Fatal(err)
@@ -231,21 +227,47 @@ func TestWriteAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	mode := before.Mode().Perm()
-	if err := writeAtomic(path, []byte("updated"), mode); err != nil {
+	if err := writeAtomic(path, []byte("updated"), mode, []byte("original")); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != mode {
 		t.Fatal("unexpected file permissions", info, err)
 	}
-	// Renaming a file over a directory must fail and clean up the temporary file.
-	if err := writeAtomic(dir, []byte("invalid"), 0600); err == nil {
-		t.Fatal("expected rename error")
-	}
-	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 1 {
-		t.Fatal("unexpected temporary file", entries, err)
-	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "updated" {
 		t.Fatal("unexpected file contents", string(data), err)
+	}
+}
+
+func TestConcurrentConfigChange(t *testing.T) {
+	for _, tc := range []struct {
+		name, file string
+		original   []byte
+	}{
+		{"created target", "dependabot.yml", nil},
+		{"created alternate", "dependabot.yaml", nil},
+		{"edited target", "dependabot.yml", []byte("original")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			other := filepath.Join(dir, tc.file)
+			if err := os.WriteFile(other, []byte("concurrent edit"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "dependabot.yml")
+			if err := writeAtomic(path, templates.Dependabot, info.Mode().Perm(), tc.original); err == nil {
+				t.Fatal("expected concurrent change error")
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Fatal("unexpected files", entries, err)
+			}
+			if got, err := os.ReadFile(other); err != nil || string(got) != "concurrent edit" {
+				t.Fatal("concurrent edit lost", err)
+			}
+		})
 	}
 }
 
