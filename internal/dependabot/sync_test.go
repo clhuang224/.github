@@ -171,10 +171,15 @@ func TestWriteAtomic(t *testing.T) {
 	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeAtomic(path, []byte("updated"), 0600); err != nil {
+	before, err := os.Stat(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+	mode := before.Mode().Perm()
+	if err := writeAtomic(path, []byte("updated"), mode); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != mode {
 		t.Fatal("unexpected file permissions", info, err)
 	}
 	// Renaming a file over a directory must fail and clean up the temporary file.
