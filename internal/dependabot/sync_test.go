@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/clhuang224/.github/templates"
+	"go.yaml.in/yaml/v3"
 )
 
 func TestCreate(t *testing.T) {
@@ -103,6 +105,7 @@ func TestSecurityAliases(t *testing.T) {
 		"scalar": config + "    groups:\n      local: {applies-to: &sec security-updates}\n      testing: {applies-to: *sec}\n",
 		"group":  config + "    groups:\n      local: &sec {applies-to: security-updates}\n      testing: *sec\n",
 		"merge":  defaults + config + "    groups: {<<: *defaults}\n",
+		"entry":  "defaults: &defaults {groups: {testing: {applies-to: security-updates}}}\n" + config + "    <<: *defaults\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -133,6 +136,58 @@ func TestMergeGroupOverride(t *testing.T) {
 	}
 	if !bytes.Contains(got, []byte("*defaults")) || !bytes.Contains(got, []byte("linting:")) {
 		t.Fatal(string(got))
+	}
+	want := effectiveGroups(t, templates.Dependabot)["testing"]
+	if actual := effectiveGroups(t, got)["testing"]; want == nil || !reflect.DeepEqual(actual, want) {
+		t.Fatalf("testing = %#v, want %#v", actual, want)
+	}
+}
+
+func effectiveGroups(t *testing.T, source []byte) map[string]any {
+	t.Helper()
+	var doc yaml.Node
+	if err := yaml.Unmarshal(source, &doc); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := rootNPM(&doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var update struct{ Groups map[string]any }
+	if err := entry.Decode(&update); err != nil {
+		t.Fatal(err)
+	}
+	return update.Groups
+}
+
+func TestInheritedGroups(t *testing.T) {
+	const defaults = `defaults: &defaults
+  groups:
+    react: {patterns: ['react*']}
+    angular: {patterns: ['@angular/*']}
+fallback: &fallback
+  groups:
+    testing: {applies-to: security-updates}
+`
+	source := []byte(defaults + config + "    <<: [*defaults, *fallback]\n")
+	got, err := merge(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := effectiveGroups(t, source)
+	for name, rule := range effectiveGroups(t, templates.Dependabot) {
+		want[name] = rule
+	}
+	if !reflect.DeepEqual(effectiveGroups(t, got), want) || !bytes.HasPrefix(got, []byte(defaults)) {
+		t.Fatal(string(got))
+	}
+	entry := string(got[len(defaults):])
+	react, angular := strings.Index(entry, "react:"), strings.Index(entry, "angular:")
+	if react < 0 || angular <= react || strings.Index(entry, "testing:") <= angular {
+		t.Fatal(entry)
+	}
+	if again, err := merge(got); err != nil || !bytes.Equal(got, again) {
+		t.Fatal("second sync", err)
 	}
 }
 

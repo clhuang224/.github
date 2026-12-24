@@ -152,7 +152,20 @@ func merge(source []byte) ([]byte, error) {
 	}
 	groups := field(entry, "groups")
 	if groups == nil {
-		groups = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		// An explicit groups key shadows the entire inherited mapping.
+		// Copy its ordered contents without editing the anchor or its location.
+		var effective struct{ Groups yaml.Node }
+		if err := entry.Decode(&effective); err != nil {
+			return nil, err
+		}
+		inherited := &effective.Groups
+		if inherited.Kind == yaml.AliasNode {
+			inherited = inherited.Alias
+		}
+		if inherited.Kind != 0 && inherited.Kind != yaml.MappingNode {
+			return nil, errors.New("expected a groups mapping")
+		}
+		groups = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: inherited.Content}
 		entry.Content = append(entry.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "groups"}, groups)
 	}
 	if groups.Kind != yaml.MappingNode {
